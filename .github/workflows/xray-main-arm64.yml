@@ -1,0 +1,133 @@
+name: Build arm64 APK with Xray main
+
+on:
+  workflow_dispatch:
+    inputs:
+      xray_commit:
+        description: Full Xray-core commit SHA (leave blank for upstream main)
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  NDK_VERSION: '30.0.16248370'
+  ANDROID_BUILD_TOOLS: '37.0.0'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Check out v2rayNG and its native dependencies
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Set up Java
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.27.4'
+          cache-dependency-path: AndroidLibXrayLite/go.sum
+
+      - name: Set up Android SDK and NDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
+        with:
+          cmdline-tools-version: '14742923'
+          log-accepted-android-sdk-licenses: false
+          packages: 'platforms;android-37.1 build-tools;${{ env.ANDROID_BUILD_TOOLS }} ndk;${{ env.NDK_VERSION }}'
+
+      - name: Resolve Xray source revision
+        id: xray
+        env:
+          REQUESTED_COMMIT: ${{ inputs.xray_commit }}
+        run: |
+          commit="$REQUESTED_COMMIT"
+          if [[ -z "$commit" ]]; then
+            commit="$(git ls-remote --exit-code https://github.com/XTLS/Xray-core.git refs/heads/main | cut -f1)"
+          fi
+          if [[ ! "$commit" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Expected a full 40-character Xray-core commit SHA."
+            exit 1
+          fi
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
+      - name: Compile the Xray Android library
+        id: bridge
+        working-directory: AndroidLibXrayLite
+        env:
+          XRAY_COMMIT: ${{ steps.xray.outputs.commit }}
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
+          export GOBIN="$RUNNER_TEMP/go-mobile-bin"
+          export PATH="$GOBIN:$PATH"
+          go get "github.com/xtls/xray-core@$XRAY_COMMIT"
+          go mod tidy
+          mobile_version="$(go list -m -f '{{.Version}}' golang.org/x/mobile)"
+          go install "golang.org/x/mobile/cmd/gomobile@$mobile_version"             "golang.org/x/mobile/cmd/gobind@$mobile_version"
+          curl -fLsS --retry 3 https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat -o assets/geoip.dat
+          curl -fLsS --retry 3 https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat -o assets/geosite.dat
+          curl -fLsS --retry 3 https://raw.githubusercontent.com/Loyalsoldier/geoip/release/geoip-only-cn-private.dat -o assets/geoip-only-cn-private.dat
+          mkdir -p ../V2rayNG/app/libs
+          gomobile bind -target=android/arm64 -androidapi 24 -trimpath             -ldflags="-s -w -buildid= -checklinkname=0 -X github.com/xtls/xray-core/core.build=$XRAY_COMMIT"             -o ../V2rayNG/app/libs/libv2ray.aar ./
+          echo "module=$(go list -m -f '{{.Version}}' github.com/xtls/xray-core)" >> "$GITHUB_OUTPUT"
+
+      - name: Build the tunnel libraries
+        run: |
+          export NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
+          bash compile-hevtun.sh
+          cp -r libs/arm64-v8a V2rayNG/app/libs/
+
+      - name: Assemble the arm64 APK
+        working-directory: V2rayNG
+        run: |
+          sed -i '/^    namespace =/a\    ndkVersion = "'"$NDK_VERSION"'"' app/build.gradle.kts
+          bash gradlew :app:assemblePlaystoreRelease -PABI_FILTERS=arm64-v8a
+
+      - name: Sign and verify the APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.XRAY_MAIN_ANDROID_KEYSTORE }}
+          KEYSTORE_PASSWORD: ${{ secrets.XRAY_MAIN_ANDROID_KEYSTORE_PASSWORD }}
+          XRAY_COMMIT: ${{ steps.xray.outputs.commit }}
+          XRAY_MODULE: ${{ steps.bridge.outputs.module }}
+        run: |
+          apk=(V2rayNG/app/build/outputs/apk/playstore/release/*_arm64-v8a.apk)
+          sdk_tools="$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS"
+          mkdir -p dist
+          umask 077
+          keystore="$(mktemp)"
+          trap 'rm -f "$keystore"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          "$sdk_tools/zipalign" -P 16 -f 4 "${apk[0]}" "$RUNNER_TEMP/aligned.apk"
+          signed="dist/$(basename "${apk[0]}")"
+          "$sdk_tools/apksigner" sign --ks "$keystore" --ks-type PKCS12             --ks-key-alias v2rayng --ks-pass env:KEYSTORE_PASSWORD             --out "$signed" "$RUNNER_TEMP/aligned.apk"
+          "$sdk_tools/apksigner" verify --print-certs "$signed"
+          unzip -p "$signed" lib/arm64-v8a/libgojni.so > "$RUNNER_TEMP/libgojni.so"
+          linked_module="$(go version -m "$RUNNER_TEMP/libgojni.so" | awk '$1 == "dep" && $2 == "github.com/xtls/xray-core" {print $3}')"
+          if [[ "$linked_module" != "$XRAY_MODULE" ]]; then
+            echo "::error::The packaged native library does not contain Xray module $XRAY_MODULE."
+            exit 1
+          fi
+          {
+            echo "v2rayNG: $GITHUB_SHA"
+            echo "AndroidLibXrayLite: $(git -C AndroidLibXrayLite rev-parse HEAD)"
+            echo "Xray-core: $XRAY_COMMIT"
+            echo "Xray-core Go module: $linked_module"
+            sha256sum "$signed"
+          } | tee dist/build-info.txt
+
+      - name: Upload the signed APK and source revisions
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: v2rayNG-arm64-v8a-xray-main
+          path: |
+            dist/*.apk
+            dist/build-info.txt
+          if-no-files-found: error
