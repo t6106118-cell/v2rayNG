@@ -72,9 +72,8 @@ jobs:
           go mod tidy
           mobile_version="$(go list -m -f '{{.Version}}' golang.org/x/mobile)"
           go install "golang.org/x/mobile/cmd/gomobile@$mobile_version"             "golang.org/x/mobile/cmd/gobind@$mobile_version"
-          curl -fLsS --retry 3 https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat -o assets/geoip.dat
-          curl -fLsS --retry 3 https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat -o assets/geosite.dat
-          curl -fLsS --retry 3 https://raw.githubusercontent.com/Loyalsoldier/geoip/release/geoip-only-cn-private.dat -o assets/geoip-only-cn-private.dat
+          bash gen_assets.sh download
+          cp data/*.dat assets/
           mkdir -p ../V2rayNG/app/libs
           gomobile bind -target=android/arm64 -androidapi 24 -trimpath             -ldflags="-s -w -buildid= -checklinkname=0 -X github.com/xtls/xray-core/core.build=$XRAY_COMMIT"             -o ../V2rayNG/app/libs/libv2ray.aar ./
           echo "module=$(go list -m -f '{{.Version}}' github.com/xtls/xray-core)" >> "$GITHUB_OUTPUT"
@@ -88,8 +87,7 @@ jobs:
       - name: Assemble the arm64 APK
         working-directory: V2rayNG
         run: |
-          sed -i '/^    namespace =/a\    ndkVersion = "'"$NDK_VERSION"'"' app/build.gradle.kts
-          bash gradlew :app:assemblePlaystoreRelease -PABI_FILTERS=arm64-v8a
+          bash gradlew :app:assemblePlaystoreRelease -PABI_FILTERS=arm64-v8a -PNDK_VERSION="$NDK_VERSION"
 
       - name: Sign and verify the APK
         env:
