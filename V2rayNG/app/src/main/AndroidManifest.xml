@@ -137,6 +137,11 @@
         <activity
             android:name=".ui.mobile.SettingsActivity"
             android:exported="false" />
+
+        <activity
+            android:name=".ui.tv.settings.TvSettingsActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
         <activity
             android:name=".ui.mobile.PerAppProxyActivity"
             android:exported="false" />
@@ -160,7 +165,21 @@
             android:name=".ui.mobile.SubSettingActivity"
             android:exported="false" />
         <activity
+            android:name=".ui.tv.subscription.TvSubSettingActivity"
+            android:exported="false" />
+        <activity
+            android:name=".ui.tv.subscription.TvSubEditActivity"
+            android:windowSoftInputMode="stateUnchanged|adjustResize"
+            android:exported="false" />
+        <activity
             android:name=".ui.mobile.UserAssetActivity"
+            android:exported="false" />
+        <activity
+            android:name=".ui.tv.assets.TvUserAssetActivity"
+            android:exported="false" />
+        <activity
+            android:name=".ui.tv.assets.TvUserAssetUrlActivity"
+            android:windowSoftInputMode="stateUnchanged|adjustResize"
             android:exported="false" />
         <activity
             android:name=".ui.mobile.UserAssetUrlActivity"
