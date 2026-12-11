@@ -6,6 +6,9 @@ on:
       xray_commit:
         description: Full Xray-core commit SHA (leave blank for upstream main)
         type: string
+      extra_go_get:
+        description: Extra module@version arguments for go get after Xray, space-separated (security updates; leave blank for none)
+        type: string
 
 permissions:
   contents: read
@@ -34,7 +37,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache-dependency-path: AndroidLibXrayLite/go.sum
 
       - name: Set up Android SDK and NDK
@@ -64,11 +67,16 @@ jobs:
         working-directory: AndroidLibXrayLite
         env:
           XRAY_COMMIT: ${{ steps.xray.outputs.commit }}
+          EXTRA_GO_GET: ${{ inputs.extra_go_get }}
         run: |
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
           export GOBIN="$RUNNER_TEMP/go-mobile-bin"
           export PATH="$GOBIN:$PATH"
           go get "github.com/xtls/xray-core@$XRAY_COMMIT"
+          if [[ -n "$EXTRA_GO_GET" ]]; then
+            read -ra extra_modules <<< "$EXTRA_GO_GET"
+            go get "${extra_modules[@]}"
+          fi
           go mod tidy
           mobile_version="$(go list -m -f '{{.Version}}' golang.org/x/mobile)"
           go install "golang.org/x/mobile/cmd/gomobile@$mobile_version"             "golang.org/x/mobile/cmd/gobind@$mobile_version"
@@ -95,6 +103,7 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.XRAY_MAIN_ANDROID_KEYSTORE_PASSWORD }}
           XRAY_COMMIT: ${{ steps.xray.outputs.commit }}
           XRAY_MODULE: ${{ steps.bridge.outputs.module }}
+          EXTRA_GO_GET: ${{ inputs.extra_go_get }}
         run: |
           apk=(V2rayNG/app/build/outputs/apk/playstore/release/*_arm64-v8a.apk)
           sdk_tools="$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS"
@@ -118,6 +127,9 @@ jobs:
             echo "AndroidLibXrayLite: $(git -C AndroidLibXrayLite rev-parse HEAD)"
             echo "Xray-core: $XRAY_COMMIT"
             echo "Xray-core Go module: $linked_module"
+            echo "Go: $(go version "$RUNNER_TEMP/libgojni.so" | awk '{print $2}')"
+            echo "Extra go get: ${EXTRA_GO_GET:-none}"
+            go version -m "$RUNNER_TEMP/libgojni.so" | awk '$1 == "dep" && ($2 == "golang.org/x/net" || $2 == "github.com/pion/dtls/v3") {print "Linked " $2 ": " $3}'
             sha256sum "$signed"
           } | tee dist/build-info.txt
 
