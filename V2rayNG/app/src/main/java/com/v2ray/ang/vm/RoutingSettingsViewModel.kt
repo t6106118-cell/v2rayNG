@@ -20,6 +20,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -109,9 +110,10 @@ class RoutingSettingsViewModel(application: Application) : BaseViewModel(applica
         // Queue in key-event order and finish an accepted write even if Back closes the list.
         viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
-                withContext(NonCancellable) {
+                val saved = withContext(NonCancellable) {
                     ruleStorage.withLock { withContext(Dispatchers.IO) { MmkvManager.encodeRoutingRulesets(snapshot) } }
                 }
+                check(saved) { "Routing rule storage rejected the write" }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -123,7 +125,7 @@ class RoutingSettingsViewModel(application: Application) : BaseViewModel(applica
     }
 
     fun update(position: Int, item: RulesetItem) {
-        if (position in rulesets.indices) {
+        if (!isLoading.value && position in rulesets.indices) {
             rulesets[position] = item
             SettingsManager.saveRoutingRuleset(position, item)
             _rulesetsFlow.value = rulesets.toList()
@@ -131,20 +133,22 @@ class RoutingSettingsViewModel(application: Application) : BaseViewModel(applica
     }
 
     fun move(fromPosition: Int, toPosition: Int) {
-        if (rulesets.moveItem(fromPosition, toPosition)) {
+        if (!isLoading.value && rulesets.moveItem(fromPosition, toPosition)) {
             MmkvManager.encodeRoutingRulesets(rulesets)
             _rulesetsFlow.value = rulesets.toList()
         }
     }
 
     fun importPredefined(type: RoutingType) {
+        if (isLoading.value) return
         launchLoading {
             try {
-                withContext(Dispatchers.IO) {
+                val saved = withContext(Dispatchers.IO) {
                     SettingsManager.resetRoutingRulesetsFromPresets(app, type)
                 }
-                reload()
-                toastSuccess(R.string.toast_success)
+                finishImport(saved)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 LogUtil.e(AppConfig.TAG, "Failed to import predefined ruleset", e)
                 toastError(R.string.toast_failure)
@@ -173,6 +177,7 @@ class RoutingSettingsViewModel(application: Application) : BaseViewModel(applica
     }
 
     fun importRulesets(content: String?) {
+        if (isLoading.value) return
         launchLoading {
             if (content.isNullOrBlank()) {
                 toastError(R.string.toast_failure)
@@ -184,6 +189,7 @@ class RoutingSettingsViewModel(application: Application) : BaseViewModel(applica
                 if (URLUtil.isNetworkUrl(realContent)) {
                     val fetched = HttpUtil.getUrlContent(UrlContentRequest(url = realContent, timeout = 10000))
                     if (fetched.isNullOrEmpty()) {
+                        ensureActive()
                         val proxyUsername = SettingsManager.getSocksUsername()
                         val proxyPassword = SettingsManager.getSocksPassword()
                         val httpPort = SettingsManager.getHttpPort()
@@ -201,16 +207,22 @@ class RoutingSettingsViewModel(application: Application) : BaseViewModel(applica
                     }
                 }
 
+                // A blocking download can finish after the user leaves Routing Settings.
+                ensureActive()
                 SettingsManager.resetRoutingRulesets(realContent)
             }
 
-            if (result) {
-                reload()
-                toastSuccess(R.string.toast_success)
-            } else {
-                toastError(R.string.toast_failure)
-            }
+            finishImport(result)
         }
+    }
+
+    private fun finishImport(saved: List<RulesetItem>?) {
+        if (saved == null) {
+            toastError(R.string.toast_failure)
+            return
+        }
+        replaceRules(saved)
+        toastSuccess(R.string.toast_success)
     }
 }
 
