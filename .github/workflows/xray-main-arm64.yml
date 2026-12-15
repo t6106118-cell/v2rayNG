@@ -62,6 +62,61 @@ jobs:
           fi
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
 
+      - name: Give the APK its own version name
+        id: version
+        shell: python
+        env:
+          XRAY_COMMIT: ${{ steps.xray.outputs.commit }}
+        run: |
+          import os
+          import re
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          APP = Path("V2rayNG/app")
+          SRC = APP / "src/main/java/com/v2ray/ang"
+          GRADLE = APP / "build.gradle.kts"
+          UPDATE_CHECK = SRC / "handler/UpdateCheckerManager.kt"
+          HTTP = SRC / "util/HttpUtil.kt"
+
+          def replace_once(path, pattern, replacement):
+              text, count = re.subn(pattern, lambda match: replacement, path.read_text(encoding="utf-8"))
+              if count != 1:
+                  sys.exit(f"::error::{path}: expected 1 match of {pattern}, found {count}.")
+              path.write_text(text, encoding="utf-8")
+
+          # A new use of the version name needs a review: the custom name must not
+          # reach other servers, and code that parses it must ignore the suffix.
+          known = {UPDATE_CHECK, HTTP, SRC / "vm/AboutViewModel.kt", SRC / "vm/CheckUpdateViewModel.kt"}
+          used = subprocess.run(
+              ["git", "grep", "-l", "VERSION_NAME", "--", str(APP / "src")],
+              check=True, capture_output=True, text=True,
+          ).stdout.splitlines()
+          if set(map(Path, used)) != known:
+              sys.exit(f"::error::Review the files that use VERSION_NAME: {used}")
+
+          found = re.findall(r'versionName = "(\d+(?:\.\d+)+)"', GRADLE.read_text(encoding="utf-8"))
+          if len(found) != 1:
+              sys.exit(f"::error::{GRADLE}: expected 1 numeric versionName, found {found}.")
+          name = f"{found[0]}-custom-{os.environ['XRAY_COMMIT'][:7]}"
+          replace_once(GRADLE, re.escape(f'versionName = "{found[0]}"'), f'versionName = "{name}"')
+
+          upstream_name = 'BuildConfig.VERSION_NAME.substringBefore("-")'
+          replace_once(
+              UPDATE_CHECK,
+              re.escape("compareVersions(latestVersion, BuildConfig.VERSION_NAME)"),
+              f"compareVersions(latestVersion, {upstream_name})",
+          )
+          replace_once(
+              HTTP,
+              re.escape('"v2rayNG/${BuildConfig.VERSION_NAME}"'),
+              f'"v2rayNG/${{{upstream_name}}}"',
+          )
+          subprocess.run(["git", "diff", "--", str(APP)], check=True)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"name={name}\n")
+
       - name: Compile the Xray Android library
         id: bridge
         working-directory: AndroidLibXrayLite
@@ -103,6 +158,7 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.XRAY_MAIN_ANDROID_KEYSTORE_PASSWORD }}
           XRAY_COMMIT: ${{ steps.xray.outputs.commit }}
           XRAY_MODULE: ${{ steps.bridge.outputs.module }}
+          VERSION_NAME: ${{ steps.version.outputs.name }}
           EXTRA_GO_GET: ${{ inputs.extra_go_get }}
         run: |
           apk=(V2rayNG/app/build/outputs/apk/playstore/release/*_arm64-v8a.apk)
@@ -116,6 +172,12 @@ jobs:
           signed="dist/$(basename "${apk[0]}")"
           "$sdk_tools/apksigner" sign --ks "$keystore" --ks-type PKCS12             --ks-key-alias v2rayng --ks-pass env:KEYSTORE_PASSWORD             --out "$signed" "$RUNNER_TEMP/aligned.apk"
           "$sdk_tools/apksigner" verify --print-certs "$signed"
+          badging="$("$sdk_tools/aapt2" dump badging "$signed")"
+          apk_version_name="$(sed -nE "s/^package: .* versionName='([^']*)'.*/\1/p" <<< "$badging")"
+          if [[ -z "$VERSION_NAME" || "$apk_version_name" != "$VERSION_NAME" ]]; then
+            echo "::error::Expected versionName '$VERSION_NAME', but the APK has '$apk_version_name'."
+            exit 1
+          fi
           unzip -p "$signed" lib/arm64-v8a/libgojni.so > "$RUNNER_TEMP/libgojni.so"
           linked_module="$(go version -m "$RUNNER_TEMP/libgojni.so" | awk '$1 == "dep" && $2 == "github.com/xtls/xray-core" {print $3}')"
           if [[ "$linked_module" != "$XRAY_MODULE" ]]; then
@@ -124,6 +186,7 @@ jobs:
           fi
           {
             echo "v2rayNG: $GITHUB_SHA"
+            echo "App versionName: $apk_version_name"
             echo "AndroidLibXrayLite: $(git -C AndroidLibXrayLite rev-parse HEAD)"
             echo "Xray-core: $XRAY_COMMIT"
             echo "Xray-core Go module: $linked_module"
