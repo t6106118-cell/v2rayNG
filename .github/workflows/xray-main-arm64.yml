@@ -111,7 +111,7 @@ jobs:
           replace_once(
               HTTP,
               re.escape('"v2rayNG/${BuildConfig.VERSION_NAME}"'),
-              f'"v2rayNG/${{{upstream_name}}}"',
+              '"v2rayNG/${' + upstream_name + '}"',
           )
           subprocess.run(["git", "diff", "--", str(APP)], check=True)
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
