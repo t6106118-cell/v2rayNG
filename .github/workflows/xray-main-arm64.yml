@@ -6,6 +6,9 @@ on:
       xray_commit:
         description: Full Xray-core commit SHA (leave blank for upstream main)
         type: string
+      xray_fork:
+        description: owner/repository of an Xray-core fork that has the commit, for an unmerged pull request (leave blank for XTLS/Xray-core)
+        type: string
       extra_go_get:
         description: Extra module@version arguments for go get after Xray, space-separated (security updates; leave blank for none)
         type: string
@@ -51,10 +54,11 @@ jobs:
         id: xray
         env:
           REQUESTED_COMMIT: ${{ inputs.xray_commit }}
+          XRAY_FORK: ${{ inputs.xray_fork }}
         run: |
           commit="$REQUESTED_COMMIT"
           if [[ -z "$commit" ]]; then
-            commit="$(git ls-remote --exit-code https://github.com/XTLS/Xray-core.git refs/heads/main | cut -f1)"
+            commit="$(git ls-remote --exit-code "https://github.com/${XRAY_FORK:-XTLS/Xray-core}.git" refs/heads/main | cut -f1)"
           fi
           if [[ ! "$commit" =~ ^[0-9a-f]{40}$ ]]; then
             echo "::error::Expected a full 40-character Xray-core commit SHA."
@@ -122,6 +126,7 @@ jobs:
         working-directory: AndroidLibXrayLite
         env:
           XRAY_COMMIT: ${{ steps.xray.outputs.commit }}
+          XRAY_FORK: ${{ inputs.xray_fork }}
           EXTRA_GO_GET: ${{ inputs.extra_go_get }}
         run: |
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
@@ -138,7 +143,12 @@ jobs:
             fi
             git apply "$lib_patch"
           fi
-          go get "github.com/xtls/xray-core@$XRAY_COMMIT"
+          # Go does not find the commit of an unmerged pull request in XTLS/Xray-core.
+          if [[ -n "$XRAY_FORK" ]]; then
+            go mod edit -replace="github.com/xtls/xray-core=github.com/$XRAY_FORK@$XRAY_COMMIT"
+          else
+            go get "github.com/xtls/xray-core@$XRAY_COMMIT"
+          fi
           if [[ -n "$EXTRA_GO_GET" ]]; then
             read -ra extra_modules <<< "$EXTRA_GO_GET"
             go get "${extra_modules[@]}"
@@ -150,7 +160,7 @@ jobs:
           cp data/*.dat assets/
           mkdir -p ../V2rayNG/app/libs
           gomobile bind -target=android/arm64 -androidapi 24 -trimpath             -ldflags="-s -w -buildid= -checklinkname=0 -X github.com/xtls/xray-core/core.build=$XRAY_COMMIT"             -o ../V2rayNG/app/libs/libv2ray.aar ./
-          echo "module=$(go list -m -f '{{.Version}}' github.com/xtls/xray-core)" >> "$GITHUB_OUTPUT"
+          echo "module=$(go list -m -f '{{if .Replace}}{{.Replace.Path}} {{.Replace.Version}}{{else}}{{.Version}}{{end}}' github.com/xtls/xray-core)" >> "$GITHUB_OUTPUT"
 
       - name: Build the tunnel libraries
         run: |
@@ -190,7 +200,7 @@ jobs:
             exit 1
           fi
           unzip -p "$signed" lib/arm64-v8a/libgojni.so > "$RUNNER_TEMP/libgojni.so"
-          linked_module="$(go version -m "$RUNNER_TEMP/libgojni.so" | awk '$1 == "dep" && $2 == "github.com/xtls/xray-core" {print $3}')"
+          linked_module="$(go version -m "$RUNNER_TEMP/libgojni.so" | awk '$1 == "dep" && $2 == "github.com/xtls/xray-core" {m = $3; if ((getline) > 0 && $1 == "=>") m = $2 " " $3; print m}')"
           if [[ "$linked_module" != "$XRAY_MODULE" ]]; then
             echo "::error::The packaged native library does not contain Xray module $XRAY_MODULE."
             exit 1
