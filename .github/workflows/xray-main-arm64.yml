@@ -4,11 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       xray_commit:
-        description: Full Xray-core commit SHA (leave blank for upstream main)
+        description: Full Xray-core commit SHA (leave blank for the newest commit on main)
         type: string
       xray_fork:
-        description: owner/repository of an Xray-core fork that has the commit, for an unmerged pull request (leave blank for XTLS/Xray-core)
+        description: owner/repository of the Xray-core source
         type: string
+        default: patterniha/Xray-core
       extra_go_get:
         description: Extra module@version arguments for go get after Xray, space-separated (security updates; leave blank for none)
         type: string
