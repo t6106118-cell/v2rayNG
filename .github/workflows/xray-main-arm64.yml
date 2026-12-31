@@ -9,7 +9,7 @@ on:
       xray_fork:
         description: owner/repository of the Xray-core source
         type: string
-        default: patterniha/Xray-core
+        default: t6106118-cell/Xray-core
       extra_go_get:
         description: Extra module@version arguments for go get after Xray, space-separated (security updates; leave blank for none)
         type: string
